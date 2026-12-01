@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Neutral Studio Light Palette */
+  --bg-app: #f6f6f7;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #fafafb;
+  --bg-surface-hover: #f1f2f4;
+  --bg-surface-active: #e7e9ed;
+  --bg-canvas: #e9ebef;
+
+  --border-subtle: #e5e7eb;
+  --border-default: #d5d8de;
+  --border-strong: #b8bec8;
+
+  --text-primary: #111318;
+  --text-secondary: #4b5262;
+  --text-muted: #7b8394;
+
+  --accent: #2557d6;
+  --accent-hover: #1d46b5;
+  --accent-soft: rgba(37, 87, 214, 0.11);
+  --accent-fg: #ffffff;
+
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.12);
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.12);
+
+  --shadow-sheet: 0 1px 2px rgba(16, 24, 40, 0.06), 0 12px 32px rgba(16, 24, 40, 0.09);
+  --shadow-popover: 0 4px 16px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.05);
+
+  --scrollbar-thumb: rgba(100, 110, 130, 0.25);
+  --scrollbar-thumb-hover: rgba(100, 110, 130, 0.45);
+}
+
+.dark {
+  /* Neutral Studio Dark Palette */
+  --bg-app: #0f1115;
+  --bg-surface: #161920;
+  --bg-surface-subtle: #12151b;
+  --bg-surface-hover: #1e222b;
+  --bg-surface-active: #272c38;
+  --bg-canvas: #0b0d11;
+
+  --border-subtle: #232732;
+  --border-default: #2e3442;
+  --border-strong: #41495c;
+
+  --text-primary: #f1f3f7;
+  --text-secondary: #a8b0c0;
+  --text-muted: #6f7788;
+
+  --accent: #4c82fb;
+  --accent-hover: #6494ff;
+  --accent-soft: rgba(76, 130, 251, 0.16);
+  --accent-fg: #ffffff;
+
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.15);
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+
+  --shadow-sheet: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 44px rgba(0, 0, 0, 0.45);
+  --shadow-popover: 0 8px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+
+  --scrollbar-thumb: rgba(155, 165, 185, 0.2);
+  --scrollbar-thumb-hover: rgba(155, 165, 185, 0.36);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Crisp subtle scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* Studio canvas dot backdrop */
+.studio-canvas-bg {
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(circle, var(--border-default) 0.9px, transparent 0.9px);
+  background-size: 20px 20px;
+}
+
+/* Clean custom range sliders */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-default);
+  outline: none;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type='range'].studio-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
