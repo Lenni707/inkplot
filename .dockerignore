@@ -9,7 +9,10 @@ docker-compose.yml
 README.md
 3D_PRINTER_GUIDE.md
 .env
+.env.local
+.env.*.local
 .env.*
+*.local
 .DS_Store
 .vscode
 .idea

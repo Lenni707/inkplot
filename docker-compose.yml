@@ -7,6 +7,12 @@ services:
     container_name: inkplot
     ports:
       - "3000:80"
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      # Pass optional shell-level override without clobbering .env.local when unset
+      - HOST_GEMINI_API_KEY=${GEMINI_API_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Keep InkPlot's footprint tiny so ~15.7 GB remains available for Metal AI models
@@ -23,6 +29,11 @@ services:
     working_dir: /app
     ports:
       - "5173:5173"
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      - GEMINI_API_KEY
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
