@@ -94,6 +94,10 @@ export interface PenPreset {
 
 export type PaperMode = 'liniert' | 'kariert' | 'blank' | 'scan';
 
+export type ExternalPaperMode = 'liniert' | 'kariert' | 'blank';
+
+export type TargetSheet = 'worksheet' | 'external';
+
 export type TextBlockKind =
   | 'text'
   | 'title'
@@ -138,6 +142,12 @@ export interface OcrItem {
   question: string;
   /** Normalized bounding box [ymin, xmin, ymax, xmax] in 0..1000 space, or null */
   box_2d: [number, number, number, number] | null;
+  /** Detected question category: 'math' for equations/calculations/formulas, 'text' otherwise */
+  kind?: 'text' | 'math';
+  /** Target placement surface: 'worksheet' (gap-fill on scan) or 'external' (separate sheet) */
+  targetSheet: TargetSheet;
+  /** Short 3-6 word placement rationale from Stage 1 (e.g. "printed answer lines", "no box / long proof") */
+  placementReason?: string;
 }
 
 export interface OcrResult {
@@ -167,6 +177,8 @@ export interface AiStageEndpointConfig {
 
 export interface AiStage3EndpointConfig extends AiStageEndpointConfig {
   reuseStage1Url: boolean;
+  /** Optional local final polish pass (false by default for fast 2-stage results on M1 16GB) */
+  enabled: boolean;
 }
 
 export interface AiPipelineSettings {
@@ -190,12 +202,16 @@ export type AiStageStatus =
   | 'done'
   | 'error';
 
-export type AiOutputMode = 'gap-fill' | 'standalone';
+export type AiOutputMode = 'auto' | 'gap-fill' | 'standalone';
 
 export interface SheetProject {
   id: string;
   name: string;
   paperMode: PaperMode;
+  /** Optional per-page paper mode map for hybrid projects (e.g. { 0: 'scan', 1: 'liniert' }) */
+  pagePaperModes?: Record<number, PaperMode>;
+  /** Preferred paper mode for external continuation sheets */
+  externalPaperMode?: ExternalPaperMode;
   showMargins: boolean;
   snapToLine: boolean;
   penPreset: PenPresetId;
@@ -324,6 +340,7 @@ export const DEFAULT_AI_SETTINGS: AiPipelineSettings = {
     model: 'ministral-8b',
     preset: 'llama.cpp',
     reuseStage1Url: true,
+    enabled: false,
   },
   styleProfile: DEFAULT_STYLE_PROFILE,
   m1MemorySaver: true,

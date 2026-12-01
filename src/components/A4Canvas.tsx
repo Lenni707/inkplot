@@ -36,6 +36,7 @@ export type CanvasTool = 'select' | 'text' | 'pan';
 
 export interface A4CanvasProps {
   paperMode: PaperMode;
+  pagePaperModes?: Record<number, PaperMode>;
   showMargins: boolean;
   snapToLine: boolean;
   penPreset: PenPresetId;
@@ -110,6 +111,7 @@ function isTypingElement(target: EventTarget | null): boolean {
 
 export const A4Canvas: React.FC<A4CanvasProps> = ({
   paperMode,
+  pagePaperModes,
   showMargins,
   snapToLine,
   penPreset,
@@ -152,6 +154,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
   const blockDragRef = useRef<DragBlockState | null>(null);
 
   const pen = PEN_PRESETS[penPreset] ?? PEN_PRESETS['blue-gel'];
+  const effectivePaperMode: PaperMode = pagePaperModes?.[activePage] ?? paperMode;
 
   // Filter blocks & strokes to active page
   const pageBlocks = useMemo(
@@ -283,7 +286,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
           ? fontSizeMm * GLYPH_METRICS.baseline
           : 0;
 
-      if (paperMode === 'liniert') {
+      if (effectivePaperMode === 'liniert') {
         const sp = PAPER_GRID.liniertSpacingMm;
         const targetBaseline = clampedY + baselineOffset;
         const snappedLineY = clamp(
@@ -300,7 +303,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
         };
       }
 
-      if (paperMode === 'kariert') {
+      if (effectivePaperMode === 'kariert') {
         const sp = PAPER_GRID.kariertSpacingMm;
         const targetBaseline = clampedY + baselineOffset;
         const snappedLineY = clamp(
@@ -316,7 +319,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
 
       return { x: roundHalf(clampedX), y: roundHalf(clampedY) };
     },
-    [paperMode, showMargins, snapToLine]
+    [effectivePaperMode, showMargins, snapToLine]
   );
 
   // Convert screen client coordinates -> exact A4 mm
@@ -823,7 +826,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
   const paperGuidesSvg = useMemo(() => {
     const elements: React.ReactNode[] = [];
 
-    if (paperMode === 'liniert') {
+    if (effectivePaperMode === 'liniert') {
       const sp = PAPER_GRID.liniertSpacingMm;
       const startY = PAPER_GRID.marginTopMm;
       const endY = A4_HEIGHT_MM - PAPER_GRID.marginBottomMm;
@@ -840,7 +843,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
           strokeWidth={0.22}
         />
       );
-    } else if (paperMode === 'kariert') {
+    } else if (effectivePaperMode === 'kariert') {
       const sp = PAPER_GRID.kariertSpacingMm;
       const paths: string[] = [];
       for (let x = sp; x < A4_WIDTH_MM; x += sp) {
@@ -862,7 +865,9 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
 
     if (
       showMargins &&
-      (paperMode === 'liniert' || paperMode === 'kariert' || paperMode === 'blank')
+      (effectivePaperMode === 'liniert' ||
+        effectivePaperMode === 'kariert' ||
+        effectivePaperMode === 'blank')
     ) {
       const leftX = PAPER_GRID.marginLeftMm;
       const rightX = A4_WIDTH_MM - PAPER_GRID.marginRightMm;
@@ -873,9 +878,9 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
           y1={0}
           x2={leftX}
           y2={A4_HEIGHT_MM}
-          stroke={paperMode === 'blank' ? '#e5e7eb' : '#e4a3a8'}
+          stroke={effectivePaperMode === 'blank' ? '#e5e7eb' : '#e4a3a8'}
           strokeWidth={0.26}
-          strokeDasharray={paperMode === 'blank' ? '1.5 1.5' : undefined}
+          strokeDasharray={effectivePaperMode === 'blank' ? '1.5 1.5' : undefined}
         />,
         <line
           key="margin-right"
@@ -883,15 +888,15 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
           y1={0}
           x2={rightX}
           y2={A4_HEIGHT_MM}
-          stroke={paperMode === 'blank' ? '#e5e7eb' : '#e4a3a8'}
+          stroke={effectivePaperMode === 'blank' ? '#e5e7eb' : '#e4a3a8'}
           strokeWidth={0.26}
-          strokeDasharray={paperMode === 'blank' ? '1.5 1.5' : undefined}
+          strokeDasharray={effectivePaperMode === 'blank' ? '1.5 1.5' : undefined}
         />
       );
     }
 
     return elements;
-  }, [paperMode, showMargins]);
+  }, [effectivePaperMode, showMargins]);
 
   const effectivePanCursor =
     isPanning
@@ -957,7 +962,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
         )}
 
         {/* Worksheet Scan quick opacity & re-crop chip */}
-        {paperMode === 'scan' && scanImageDataUrl && (
+        {effectivePaperMode === 'scan' && scanImageDataUrl && (
           <div className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md">
             <span className="text-[11px] font-medium text-[var(--text-secondary)]">
               Scan
@@ -1074,9 +1079,9 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
               y={0}
               width={A4_WIDTH_MM}
               height={A4_HEIGHT_MM}
-              fill={paperMode === 'blank' ? '#fdfdfc' : '#fcfcfd'}
+              fill={effectivePaperMode === 'blank' ? '#fdfdfc' : '#fcfcfd'}
             />
-            {paperMode === 'scan' && scanImageDataUrl && (
+            {effectivePaperMode === 'scan' && scanImageDataUrl && (
               <image
                 href={scanImageDataUrl}
                 x={0}
@@ -1091,7 +1096,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
           </svg>
 
           {/* Empty State when in Worksheet Scan mode without an uploaded scan */}
-          {paperMode === 'scan' && !scanImageDataUrl && !previewMode && (
+          {effectivePaperMode === 'scan' && !scanImageDataUrl && !previewMode && (
             <div className="absolute inset-0 z-10 flex items-center justify-center p-10">
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -1330,48 +1335,81 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({
         )}
 
         {/* Multi-Page Pill Switcher */}
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-[var(--shadow-popover)] backdrop-blur-md">
-          {Array.from({ length: Math.max(1, pageCount) }, (_, idx) => {
-            const active = idx === activePage;
-            return (
-              <div key={idx} className="flex items-center">
-                <button
-                  type="button"
-                  onClick={() => onChangeActivePage(idx)}
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Page {idx + 1}
-                </button>
-                {pageCount > 1 && onDeletePage && active && (
-                  <button
-                    type="button"
-                    onClick={() => onDeletePage(idx)}
-                    title={`Delete Page ${idx + 1}`}
-                    aria-label={`Delete Page ${idx + 1}`}
-                    className="-ml-1 mr-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+        {(() => {
+          const totalPages = Math.max(1, pageCount);
+          const pageModes: PaperMode[] = Array.from(
+            { length: totalPages },
+            (_, idx) => pagePaperModes?.[idx] ?? paperMode
+          );
+          const hasScanPage = pageModes.some((m) => m === 'scan');
+          const hasMultipleModes = new Set(pageModes).size > 1;
 
-          <div className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" />
+          const getPagePillLabel = (idx: number, mode: PaperMode): string => {
+            const base = `Page ${idx + 1}`;
+            if (mode === 'scan') {
+              return `${base} · Worksheet`;
+            }
+            const surfaceName =
+              mode === 'liniert'
+                ? 'Liniert'
+                : mode === 'kariert'
+                  ? 'Kariert'
+                  : 'Blank';
+            if (hasScanPage) {
+              return `${base} · External (${surfaceName})`;
+            }
+            if (hasMultipleModes) {
+              return `${base} · ${surfaceName}`;
+            }
+            return base;
+          };
 
-          <button
-            type="button"
-            onClick={onAddPage}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Plus className="h-3 w-3" />
-            Add Page
-          </button>
-        </div>
+          return (
+            <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-[var(--shadow-popover)] backdrop-blur-md">
+              {pageModes.map((mode, idx) => {
+                const active = idx === activePage;
+                const pillLabel = getPagePillLabel(idx, mode);
+                return (
+                  <div key={idx} className="flex shrink-0 items-center">
+                    <button
+                      type="button"
+                      onClick={() => onChangeActivePage(idx)}
+                      className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {pillLabel}
+                    </button>
+                    {totalPages > 1 && onDeletePage && active && (
+                      <button
+                        type="button"
+                        onClick={() => onDeletePage(idx)}
+                        title={`Delete Page ${idx + 1}`}
+                        aria-label={`Delete Page ${idx + 1}`}
+                        className="-ml-1 mr-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              <div className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+              <button
+                type="button"
+                onClick={onAddPage}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3 w-3" />
+                Add Page
+              </button>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

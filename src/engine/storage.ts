@@ -3,7 +3,9 @@ import {
   DEFAULT_HUMANIZER_SETTINGS,
   PAPER_GRID,
   type AiPipelineSettings,
+  type ExternalPaperMode,
   type HandwritingProfile,
+  type PaperMode,
   type SheetProject,
   type ThemeMode,
 } from './types';
@@ -183,11 +185,39 @@ export function createEmptyProfile(name = 'My Handwriting'): HandwritingProfile 
   };
 }
 
+function isPaperMode(value: unknown): value is PaperMode {
+  return value === 'liniert' || value === 'kariert' || value === 'blank' || value === 'scan';
+}
+
+function sanitizeExternalPaperMode(value: unknown): ExternalPaperMode {
+  if (value === 'liniert' || value === 'kariert' || value === 'blank') {
+    return value;
+  }
+  return 'liniert';
+}
+
+function sanitizePagePaperModes(value: unknown): Record<number, PaperMode> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const result: Record<number, PaperMode> = {};
+  let hasEntries = false;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const idx = Number(k);
+    if (Number.isInteger(idx) && idx >= 0 && isPaperMode(v)) {
+      result[idx] = v;
+      hasEntries = true;
+    }
+  }
+  return hasEntries ? result : undefined;
+}
+
 export function createDefaultProject(name = 'Untitled Sheet'): SheetProject {
   return {
     id: generateId('proj'),
     name,
     paperMode: 'liniert',
+    externalPaperMode: 'liniert',
     showMargins: true,
     snapToLine: true,
     penPreset: 'blue-gel',
@@ -279,8 +309,11 @@ export function loadProjects(): SheetProject[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(isValidProject).map((proj) => {
+      const pagePaperModes = sanitizePagePaperModes(proj.pagePaperModes);
       const normalized: SheetProject = {
         ...proj,
+        externalPaperMode: sanitizeExternalPaperMode(proj.externalPaperMode),
+        ...(pagePaperModes ? { pagePaperModes } : { pagePaperModes: undefined }),
         humanizer: { ...DEFAULT_HUMANIZER_SETTINGS, ...proj.humanizer },
       };
       if (
@@ -405,10 +438,18 @@ export function loadAiSettings(): AiPipelineSettings {
   }
   try {
     const parsed = JSON.parse(raw) as Partial<AiPipelineSettings>;
+    const rawStage3 = parsed.stage3;
     return {
       stage1: { ...DEFAULT_AI_SETTINGS.stage1, ...(parsed.stage1 ?? {}) },
       stage2: { ...DEFAULT_AI_SETTINGS.stage2, ...(parsed.stage2 ?? {}) },
-      stage3: { ...DEFAULT_AI_SETTINGS.stage3, ...(parsed.stage3 ?? {}) },
+      stage3: {
+        ...DEFAULT_AI_SETTINGS.stage3,
+        ...(rawStage3 ?? {}),
+        enabled:
+          typeof rawStage3?.enabled === 'boolean'
+            ? rawStage3.enabled
+            : DEFAULT_AI_SETTINGS.stage3.enabled,
+      },
       styleProfile:
         typeof parsed.styleProfile === 'string'
           ? parsed.styleProfile
@@ -541,9 +582,12 @@ export function importProjectFromJson(jsonText: string): SheetProject {
     throw new Error('File does not contain a valid InkPlot sheet project.');
   }
 
+  const pagePaperModes = sanitizePagePaperModes(candidate.pagePaperModes);
   return {
     ...candidate,
     id: candidate.id || generateId('proj'),
+    externalPaperMode: sanitizeExternalPaperMode(candidate.externalPaperMode),
+    ...(pagePaperModes ? { pagePaperModes } : { pagePaperModes: undefined }),
     pageCount: typeof candidate.pageCount === 'number' && candidate.pageCount >= 1 ? candidate.pageCount : 1,
     humanizer: { ...DEFAULT_HUMANIZER_SETTINGS, ...candidate.humanizer },
     updatedAt: typeof candidate.updatedAt === 'number' ? candidate.updatedAt : Date.now(),

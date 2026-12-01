@@ -31,17 +31,19 @@ import {
   type AiOutputMode,
   type AiPipelineSettings,
   type AiStageStatus,
+  type ExternalPaperMode,
   type GeminiAnswerItem,
   type OcrResult,
   type PaperMode,
   type TextBlock,
 } from '../engine/types';
 import {
+  checkServerEnvStatus,
   parseDirectQuestionsToOcr,
   runDemoPipeline,
   runStage1Ocr,
-  runStage2GeminiSolver,
-  runStage3MistralHumanizer,
+  runStage2GeminiDesigner,
+  runStage3MistralPolish,
   testLocalEndpointConnection,
 } from '../engine/aiPipeline';
 import { OcrReviewModal } from './OcrReviewModal';
@@ -50,6 +52,8 @@ export interface AiPipelineApplyResult {
   blocks: TextBlock[];
   pageCount: number;
   mode: AiOutputMode;
+  pagePaperModes?: Record<number, PaperMode>;
+  externalPaperMode?: ExternalPaperMode;
   ocr?: OcrResult;
   answers?: GeminiAnswerItem[];
   isDemo?: boolean;
@@ -61,6 +65,8 @@ export interface AiPipelineDrawerProps {
   settings: AiPipelineSettings;
   onUpdateSettings: (next: AiPipelineSettings) => void;
   paperMode: PaperMode;
+  externalPaperMode?: ExternalPaperMode;
+  onChangeExternalPaperMode?: (mode: ExternalPaperMode) => void;
   scanImageDataUrl?: string;
   onOpenScanner?: () => void;
   onApplyResult: (result: AiPipelineApplyResult) => void;
@@ -118,6 +124,42 @@ const ENDPOINT_PRESET_OPTIONS: readonly {
 
 const GEMINI_PRESET_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro'] as const;
 
+interface ToggleSwitchProps {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}
+
+const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
+  checked,
+  onChange,
+  ariaLabel,
+  disabled = false,
+}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={ariaLabel}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+    style={{
+      backgroundColor: checked ? 'var(--accent)' : 'var(--bg-surface-active)',
+      borderColor: checked ? 'var(--accent)' : 'var(--border-strong)',
+    }}
+  >
+    <span
+      className="pointer-events-none inline-block h-3.5 w-3.5 rounded-full shadow-sm transition-transform"
+      style={{
+        backgroundColor: '#ffffff',
+        transform: checked ? 'translateX(17px)' : 'translateX(2px)',
+      }}
+    />
+  </button>
+);
+
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   if (err instanceof DOMException && err.name === 'AbortError') return true;
@@ -157,7 +199,9 @@ function getErrorHints(
     lower.includes('403') ||
     lower.includes('permission')
   ) {
-    hints.push('Verify your Google Gemini API key in the AI Settings tab (stored locally in your browser).');
+    hints.push(
+      'Verify GEMINI_API_KEY in .env.local (recommended, proxied server-side) or check the manual key in AI Settings.',
+    );
   }
 
   if (
@@ -196,6 +240,8 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
   settings,
   onUpdateSettings,
   paperMode,
+  externalPaperMode,
+  onChangeExternalPaperMode,
   scanImageDataUrl,
   onOpenScanner,
   onApplyResult,
@@ -205,9 +251,15 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
   const [inputSource, setInputSource] = useState<InputSource>(
     scanImageDataUrl ? 'scan' : 'direct',
   );
-  const [outputMode, setOutputMode] = useState<AiOutputMode>(
-    scanImageDataUrl ? 'gap-fill' : 'standalone',
-  );
+  const [outputMode, setOutputMode] = useState<AiOutputMode>('auto');
+  const [internalExternalPaperMode, setInternalExternalPaperMode] =
+    useState<ExternalPaperMode>(externalPaperMode ?? 'liniert');
+  const activeExternalPaperMode: ExternalPaperMode =
+    externalPaperMode ?? internalExternalPaperMode;
+  const handleChangeExternalPaperMode = (nextMode: ExternalPaperMode) => {
+    setInternalExternalPaperMode(nextMode);
+    onChangeExternalPaperMode?.(nextMode);
+  };
   const [pauseForReview, setPauseForReview] = useState<boolean>(true);
   const [directTitle, setDirectTitle] = useState<string>('');
   const [directText, setDirectText] = useState<string>('');
@@ -216,12 +268,16 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
   const [status, setStatus] = useState<AiStageStatus>('idle');
   const [statusNote, setStatusNote] = useState<string>('');
   const [skippedStage1, setSkippedStage1] = useState<boolean>(false);
+  const [skippedStage3, setSkippedStage3] = useState<boolean>(
+    !settings.stage3.enabled,
+  );
   const [isDemoRun, setIsDemoRun] = useState<boolean>(false);
   const [failedStage, setFailedStage] = useState<'stage1' | 'stage2' | 'stage3' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const [pendingOcr, setPendingOcr] = useState<OcrResult | null>(null);
   const [lastSummary, setLastSummary] = useState<string | null>(null);
+  const [hasServerGeminiKey, setHasServerGeminiKey] = useState<boolean>(false);
 
   // Settings tab local UI state
   const [showGeminiKey, setShowGeminiKey] = useState<boolean>(false);
@@ -243,12 +299,31 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
     onStatusChange?.(status);
   }, [status, onStatusChange]);
 
-  // Auto-switch to Scan + Gap-Fill when a new scan image arrives
+  // Detect whether GEMINI_API_KEY is securely configured on the dev/container server (.env.local)
+  useEffect(() => {
+    let cancelled = false;
+    checkServerEnvStatus()
+      .then((res) => {
+        if (!cancelled) {
+          setHasServerGeminiKey(Boolean(res?.hasServerGeminiKey));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasServerGeminiKey(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  // Auto-switch to Scan + Auto (Worksheet + External) when a new scan image arrives
   useEffect(() => {
     const hasScan = Boolean(scanImageDataUrl);
     if (hasScan && !prevHasScanRef.current) {
       setInputSource('scan');
-      setOutputMode('gap-fill');
+      setOutputMode('auto');
     }
     prevHasScanRef.current = hasScan;
   }, [scanImageDataUrl]);
@@ -306,6 +381,20 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
     ? settings.stage1.apiKey
     : settings.stage3.apiKey;
 
+  const stage3Enabled = Boolean(settings.stage3.enabled);
+  const hasManualGeminiKey = settings.stage2.apiKey.trim().length > 0;
+  const hasGeminiCredentials = hasManualGeminiKey || hasServerGeminiKey;
+
+  const handleToggleStage3 = (enabled: boolean) => {
+    onUpdateSettings({
+      ...settings,
+      stage3: {
+        ...settings.stage3,
+        enabled,
+      },
+    });
+  };
+
   const isCustomGeminiModel = !GEMINI_PRESET_MODELS.includes(
     settings.stage2.model as (typeof GEMINI_PRESET_MODELS)[number],
   );
@@ -338,17 +427,27 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
     ocr: OcrResult,
     controller: AbortController,
   ) => {
-    // Stage 2: Gemini Text-Only Solver
+    const useStage3 = Boolean(settings.stage3.enabled);
+    setSkippedStage3(!useStage3);
+
+    // Stage 2: Google Gemini (Solver, Humanizer & Designer)
     setStatus('stage2');
     setFailedStage(null);
     setErrorMessage(null);
     setStatusNote(
-      `Solving ${ocr.items.length} ${ocr.items.length === 1 ? 'item' : 'items'} via ${settings.stage2.model} (text-only)...`,
+      `Solving, humanizing & laying out ${ocr.items.length} ${ocr.items.length === 1 ? 'item' : 'items'} via ${settings.stage2.model}...`,
     );
 
-    let answers: GeminiAnswerItem[];
+    let draft;
     try {
-      answers = await runStage2GeminiSolver(ocr, settings, controller.signal);
+      draft = await runStage2GeminiDesigner({
+        ocr,
+        mode: outputMode,
+        paperMode,
+        externalPaperMode: activeExternalPaperMode,
+        settings,
+        signal: controller.signal,
+      });
     } catch (err) {
       if (isAbortError(err, controller.signal)) {
         setStatus('idle');
@@ -358,23 +457,47 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
       setStatus('error');
       setFailedStage('stage2');
       setErrorMessage(
-        err instanceof Error ? err.message : 'Stage 2 (Gemini Solver) failed.',
+        err instanceof Error
+          ? err.message
+          : 'Stage 2 (Gemini Solver & Designer) failed.',
       );
       return;
     }
 
-    // Stage 3: Local Mistral Humanizer
+    if (!useStage3) {
+      const totalSec =
+        runStartTimeRef.current !== null
+          ? ((Date.now() - runStartTimeRef.current) / 1000).toFixed(1)
+          : '0.0';
+      setElapsedMs(
+        runStartTimeRef.current !== null ? Date.now() - runStartTimeRef.current : 0,
+      );
+      setStatus('done');
+      const summary = `Placed ${draft.blocks.length} ${draft.blocks.length === 1 ? 'block' : 'blocks'} across ${draft.pageCount} A4 ${draft.pageCount === 1 ? 'page' : 'pages'} in ${totalSec}s (2-stage mode).`;
+      setLastSummary(summary);
+      setStatusNote(summary);
+      onApplyResult({
+        blocks: draft.blocks,
+        pageCount: draft.pageCount,
+        mode: outputMode,
+        pagePaperModes: draft.pagePaperModes,
+        externalPaperMode: activeExternalPaperMode,
+        ocr,
+        answers: draft.answers,
+        isDemo: false,
+      });
+      return;
+    }
+
+    // Stage 3: Optional Local Mistral Light Polish
     setStatus('stage3');
     setStatusNote(
-      outputMode === 'gap-fill'
-        ? `Humanizing & fitting answers into A4 blanks via ${settings.stage3.model}...`
-        : `Designing handwritten ${paperMode} A4 sheet via ${settings.stage3.model}...`,
+      `Applying light personal-voice polish via ${settings.stage3.model}...`,
     );
 
     try {
-      const result = await runStage3MistralHumanizer({
-        ocr,
-        answers,
+      const result = await runStage3MistralPolish({
+        draft,
         mode: outputMode,
         paperMode,
         settings,
@@ -389,15 +512,17 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
         runStartTimeRef.current !== null ? Date.now() - runStartTimeRef.current : 0,
       );
       setStatus('done');
-      const summary = `Placed ${result.blocks.length} ${result.blocks.length === 1 ? 'block' : 'blocks'} across ${result.pageCount} A4 ${result.pageCount === 1 ? 'page' : 'pages'} in ${totalSec}s.`;
+      const summary = `Placed ${result.blocks.length} ${result.blocks.length === 1 ? 'block' : 'blocks'} across ${result.pageCount} A4 ${result.pageCount === 1 ? 'page' : 'pages'} in ${totalSec}s (with Mistral polish).`;
       setLastSummary(summary);
       setStatusNote(summary);
       onApplyResult({
         blocks: result.blocks,
         pageCount: result.pageCount,
         mode: outputMode,
+        pagePaperModes: result.pagePaperModes,
+        externalPaperMode: activeExternalPaperMode,
         ocr,
-        answers,
+        answers: draft.answers,
         isDemo: false,
       });
     } catch (err) {
@@ -411,7 +536,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Stage 3 (Local Mistral Humanizer) failed.',
+          : 'Stage 3 (Local Mistral Light Polish) failed.',
       );
     }
   };
@@ -436,11 +561,11 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
       return;
     }
 
-    if (!settings.stage2.apiKey.trim()) {
+    if (!hasGeminiCredentials) {
       setStatus('error');
       setFailedStage('stage2');
       setErrorMessage(
-        'Google Gemini API key is required for Stage 2. Add it in AI Settings or run "Try Demo Run".',
+        'Google Gemini API key is required for Stage 2. Put GEMINI_API_KEY=... in .env.local (recommended) or enter a key in AI Settings, or run "Try Demo Run".',
       );
       return;
     }
@@ -452,6 +577,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
     setElapsedMs(0);
     setErrorMessage(null);
     setFailedStage(null);
+    setSkippedStage3(!stage3Enabled);
     setIsDemoRun(false);
     setLastSummary(null);
 
@@ -525,6 +651,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
 
   const handleDemoRun = async () => {
     if (isRunning) return;
+    const useStage3 = stage3Enabled;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     runStartTimeRef.current = Date.now();
@@ -532,6 +659,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
     setErrorMessage(null);
     setFailedStage(null);
     setSkippedStage1(false);
+    setSkippedStage3(!useStage3);
     setIsDemoRun(true);
     setLastSummary(null);
     setStatus('stage1');
@@ -539,7 +667,9 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
 
     try {
       const demoPaper: PaperMode =
-        outputMode === 'standalone' && paperMode === 'scan' ? 'liniert' : paperMode;
+        outputMode === 'standalone' && paperMode === 'scan'
+          ? activeExternalPaperMode
+          : paperMode;
 
       const result = await runDemoPipeline(
         outputMode,
@@ -550,10 +680,16 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
           if (stage === 'stage1') {
             setStatusNote('Demo: simulating Stage 1 local vision OCR...');
           } else if (stage === 'stage2') {
-            setStatusNote('Demo: simulating Stage 2 Gemini text solver...');
+            setStatusNote(
+              'Demo: simulating Stage 2 Gemini solver, humanizer & layout designer...',
+            );
           } else if (stage === 'stage3') {
-            setStatusNote('Demo: simulating Stage 3 Mistral handwriting layout...');
+            setStatusNote('Demo: simulating Stage 3 Mistral light voice polish...');
           }
+        },
+        {
+          enableStage3: useStage3,
+          externalPaperMode: activeExternalPaperMode,
         },
       );
 
@@ -565,13 +701,15 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
         runStartTimeRef.current !== null ? Date.now() - runStartTimeRef.current : 0,
       );
       setStatus('done');
-      const summary = `Demo complete — generated ${result.blocks.length} blocks across ${result.pageCount} A4 ${result.pageCount === 1 ? 'page' : 'pages'} in ${totalSec}s.`;
+      const summary = `Demo complete — generated ${result.blocks.length} blocks across ${result.pageCount} A4 ${result.pageCount === 1 ? 'page' : 'pages'} in ${totalSec}s${useStage3 ? ' (with Stage 3 polish)' : ' (2-stage mode)'}.`;
       setLastSummary(summary);
       setStatusNote(summary);
       onApplyResult({
         blocks: result.blocks,
         pageCount: result.pageCount,
         mode: outputMode,
+        pagePaperModes: result.pagePaperModes,
+        externalPaperMode: activeExternalPaperMode,
         ocr: result.ocr,
         answers: result.answers,
         isDemo: true,
@@ -718,10 +856,15 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
   }
 
   // Determine step states for progress bar
+  const isStage3Skipped = status === 'idle' ? !stage3Enabled : skippedStage3;
+
   const getStepState = (
     step: 1 | 2 | 3,
   ): 'idle' | 'active' | 'done' | 'review' | 'skipped' | 'error' => {
     if (step === 1 && skippedStage1 && status !== 'idle') {
+      return 'skipped';
+    }
+    if (step === 3 && isStage3Skipped) {
       return 'skipped';
     }
     if (status === 'done') return 'done';
@@ -758,21 +901,28 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
 
   const showProgressBar = status !== 'idle' || Boolean(errorMessage) || Boolean(lastSummary);
 
-  const steps: { num: 1 | 2 | 3; label: string; doneLabel: string }[] = [
+  const steps: {
+    num: 1 | 2 | 3;
+    label: string;
+    doneLabel: string;
+    skippedLabel?: string;
+  }[] = [
     {
       num: 1,
-      label: '1. Extracting locally...',
-      doneLabel: skippedStage1 ? '1. Direct input' : '1. Extracted locally',
+      label: '1. Extracting locally (Vision OCR)...',
+      doneLabel: '1. Extracted locally (Vision OCR)',
+      skippedLabel: '1. Direct input (OCR skipped)',
     },
     {
       num: 2,
-      label: '2. Solving via Gemini...',
-      doneLabel: '2. Solved via Gemini',
+      label: '2. Solving, humanizing & laying out via Gemini...',
+      doneLabel: '2. Solved, humanized & laid out via Gemini',
     },
     {
       num: 3,
-      label: '3. Humanizing with Mistral...',
-      doneLabel: '3. Humanized',
+      label: '3. Light voice polish via Mistral...',
+      doneLabel: '3. Light voice polish via Mistral',
+      skippedLabel: '3. Mistral polish (Skipped)',
     },
   ];
 
@@ -833,7 +983,9 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 )}
               </div>
               <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                Local Vision → Gemini Text-Only → Local Mistral
+                {stage3Enabled
+                  ? 'Local OCR → Gemini Designer → Mistral Polish'
+                  : 'Local OCR → Gemini Designer (2-Stage Fast Mode)'}
               </p>
             </div>
           </div>
@@ -893,11 +1045,11 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
             >
               <Settings2 className="h-3.5 w-3.5" />
               <span>AI Settings</span>
-              {!settings.stage2.apiKey.trim() && (
+              {!hasGeminiCredentials && (
                 <span
                   className="h-1.5 w-1.5 rounded-full"
                   style={{ backgroundColor: 'var(--warning)' }}
-                  title="Gemini API key not configured"
+                  title="Gemini API key not configured (.env.local or AI Settings)"
                 />
               )}
             </button>
@@ -971,7 +1123,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 return (
                   <div
                     key={step.num}
-                    className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors"
+                    className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${isSkipped ? 'opacity-70' : ''}`}
                     style={{
                       borderColor: isActive
                         ? 'var(--accent)'
@@ -984,7 +1136,9 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                           ? 'var(--danger-soft)'
                           : isDone
                             ? 'var(--success-soft)'
-                            : 'var(--bg-surface)',
+                            : isSkipped
+                              ? 'var(--bg-surface-subtle)'
+                              : 'var(--bg-surface)',
                     }}
                   >
                     <div className="flex min-w-0 items-center gap-2">
@@ -1034,12 +1188,30 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                               ? 'var(--danger)'
                               : isDone
                                 ? 'var(--text-primary)'
-                                : 'var(--text-secondary)',
+                                : isSkipped
+                                  ? 'var(--text-muted)'
+                                  : 'var(--text-secondary)',
                         }}
                       >
-                        {isDone || isSkipped ? step.doneLabel : step.label}
+                        {isSkipped
+                          ? (step.skippedLabel ?? step.doneLabel)
+                          : isDone
+                            ? step.doneLabel
+                            : step.label}
                       </span>
                     </div>
+
+                    {isSkipped && step.num === 3 && (
+                      <span
+                        className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        OFF
+                      </span>
+                    )}
 
                     {isReview && (
                       <button
@@ -1103,7 +1275,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                   ))}
                 </ul>
 
-                {failedStage === 'stage2' && !settings.stage2.apiKey.trim() && (
+                {failedStage === 'stage2' && !hasGeminiCredentials && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('settings')}
@@ -1392,6 +1564,57 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 <div className="space-y-2">
                   <button
                     type="button"
+                    onClick={() => setOutputMode('auto')}
+                    className="flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors"
+                    style={{
+                      borderColor:
+                        outputMode === 'auto'
+                          ? 'var(--accent)'
+                          : 'var(--border-default)',
+                      backgroundColor:
+                        outputMode === 'auto'
+                          ? 'var(--accent-soft)'
+                          : 'var(--bg-surface-subtle)',
+                    }}
+                  >
+                    <Sparkles
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      style={{
+                        color:
+                          outputMode === 'auto'
+                            ? 'var(--accent)'
+                            : 'var(--text-secondary)',
+                      }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="text-xs font-semibold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          Auto (Worksheet + External)
+                        </span>
+                        <span
+                          className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--success-soft)',
+                            color: 'var(--success)',
+                          }}
+                        >
+                          Recommended
+                        </span>
+                      </div>
+                      <p
+                        className="mt-0.5 text-[11px] leading-snug"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Routes each task automatically — short answers fill worksheet blanks (Page 1), while long derivations &amp; unboxed tasks flow onto synced external pages (Page 2+).
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setOutputMode('gap-fill')}
                     className="flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors"
                     style={{
@@ -1419,7 +1642,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                         className="text-xs font-semibold"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        Worksheet Gap-Fill Mode
+                        Worksheet Only
                       </div>
                       <p
                         className="mt-0.5 text-[11px] leading-snug"
@@ -1460,7 +1683,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                           className="text-xs font-semibold"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          Standalone Humanized Sheet Mode
+                          External Sheet
                         </span>
                         <span
                           className="rounded px-1.5 py-0.5 font-mono text-[10px]"
@@ -1469,7 +1692,9 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                             color: 'var(--text-muted)',
                           }}
                         >
-                          {paperMode === 'kariert' ? 'Kariert 5mm' : 'Liniert 9mm'}
+                          {activeExternalPaperMode === 'kariert'
+                            ? 'Kariert 5mm'
+                            : 'Liniert 9mm'}
                         </span>
                       </div>
                       <p
@@ -1481,9 +1706,126 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                     </div>
                   </button>
                 </div>
+
+                {/* External Sheet Paper selector when Auto or External Sheet is selected */}
+                {(outputMode === 'auto' || outputMode === 'standalone') && (
+                  <div
+                    className="mt-2.5 flex items-center justify-between gap-3 rounded-lg border px-3 py-2"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                    }}
+                  >
+                    <span
+                      className="text-[11px] font-medium"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      External Sheet Paper
+                    </span>
+                    <div
+                      className="inline-flex items-center rounded-md border p-0.5"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        backgroundColor: 'var(--bg-surface)',
+                      }}
+                      role="group"
+                      aria-label="External sheet paper style"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleChangeExternalPaperMode('liniert')}
+                        aria-pressed={activeExternalPaperMode === 'liniert'}
+                        className="rounded px-2 py-1 text-[11px] font-medium transition-colors"
+                        style={{
+                          backgroundColor:
+                            activeExternalPaperMode === 'liniert'
+                              ? 'var(--accent-soft)'
+                              : 'transparent',
+                          color:
+                            activeExternalPaperMode === 'liniert'
+                              ? 'var(--accent)'
+                              : 'var(--text-muted)',
+                        }}
+                      >
+                        Liniert 9mm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeExternalPaperMode('kariert')}
+                        aria-pressed={activeExternalPaperMode === 'kariert'}
+                        className="rounded px-2 py-1 text-[11px] font-medium transition-colors"
+                        style={{
+                          backgroundColor:
+                            activeExternalPaperMode === 'kariert'
+                              ? 'var(--accent-soft)'
+                              : 'transparent',
+                          color:
+                            activeExternalPaperMode === 'kariert'
+                              ? 'var(--accent)'
+                              : 'var(--text-muted)',
+                        }}
+                      >
+                        Kariert 5mm
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
 
-              {/* 3. "My Writing Style" Profile */}
+              {/* 3. Optional Stage 3 Local Mistral Polish Toggle */}
+              <section
+                className="rounded-xl border p-3"
+                style={{
+                  borderColor: stage3Enabled
+                    ? 'var(--accent)'
+                    : 'var(--border-default)',
+                  backgroundColor: stage3Enabled
+                    ? 'var(--accent-soft)'
+                    : 'var(--bg-surface-subtle)',
+                }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="text-xs font-semibold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        Enable Stage 3 Local Mistral Polish
+                      </span>
+                      <span
+                        className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                        style={{
+                          backgroundColor: stage3Enabled
+                            ? 'var(--bg-surface)'
+                            : 'var(--success-soft)',
+                          color: stage3Enabled
+                            ? 'var(--accent)'
+                            : 'var(--success)',
+                        }}
+                      >
+                        {stage3Enabled ? '3-Stage' : '2-Stage Fast'}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-1 text-[11px] leading-relaxed"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Off = instant 2-stage mode (Local OCR → Gemini solves, humanizes &amp; fits layout; saves RAM on M1 16GB). On = adds a fast local Mistral personal-voice tweak without changing layout, math, or box limits.
+                    </p>
+                  </div>
+                  <div className="pt-0.5">
+                    <ToggleSwitch
+                      checked={stage3Enabled}
+                      onChange={handleToggleStage3}
+                      ariaLabel="Enable Stage 3 Local Mistral Polish"
+                      disabled={isRunning}
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* 4. "My Writing Style" Profile */}
               <section>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label
@@ -1497,7 +1839,9 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                     className="text-[10px] font-medium"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    Injected into Stage 3
+                    {stage3Enabled
+                      ? 'Applied in Stage 2 & Stage 3'
+                      : 'Applied in Gemini Stage 2'}
                   </span>
                 </div>
 
@@ -1786,7 +2130,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 </div>
               </section>
 
-              {/* Stage 2 — Google Gemini Text-Only */}
+              {/* Stage 2 — Google Gemini (Solver, Humanizer & Designer) */}
               <section
                 className="rounded-xl border p-3.5"
                 style={{
@@ -1800,7 +2144,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                       className="text-xs font-semibold"
                       style={{ color: 'var(--text-primary)' }}
                     >
-                      Stage 2 — Google Gemini Text-Only
+                      Stage 2 — Google Gemini (Solver, Humanizer &amp; Designer)
                     </h3>
                     <p
                       className="flex items-center gap-1 text-[11px]"
@@ -1810,11 +2154,11 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                         className="h-3 w-3 shrink-0"
                         style={{ color: 'var(--success)' }}
                       />
-                      <span>Text-only — images never leave your Mac</span>
+                      <span>Text-only — solves, humanizes &amp; lays out A4 (images stay local)</span>
                     </p>
                   </div>
                   <span
-                    className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]"
                     style={{
                       backgroundColor: 'var(--accent-soft)',
                       color: 'var(--accent)',
@@ -1825,13 +2169,32 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 </div>
 
                 <div className="space-y-2.5">
+                  {hasServerGeminiKey && !hasManualGeminiKey && (
+                    <div
+                      className="flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] leading-snug"
+                      style={{
+                        borderColor: 'var(--success)',
+                        backgroundColor: 'var(--success-soft)',
+                        color: 'var(--success)',
+                      }}
+                    >
+                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="font-medium">
+                        Using <code className="font-mono">GEMINI_API_KEY</code> from{' '}
+                        <code className="font-mono">.env.local</code> (proxied server-side — never stored in browser)
+                      </span>
+                    </div>
+                  )}
+
                   <div>
                     <label
                       htmlFor="stage2-apikey"
                       className="mb-1 block text-[11px] font-medium"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      Gemini API Key
+                      {hasServerGeminiKey
+                        ? 'Gemini API Key (Optional override)'
+                        : 'Gemini API Key'}
                     </label>
                     <div className="relative">
                       <input
@@ -1844,7 +2207,11 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                             stage2: { ...settings.stage2, apiKey: e.target.value },
                           })
                         }
-                        placeholder="AIza..."
+                        placeholder={
+                          hasServerGeminiKey
+                            ? 'Optional override — leave blank to use .env.local'
+                            : 'AIza...'
+                        }
                         autoComplete="off"
                         className="w-full rounded-lg border py-1.5 pl-2.5 pr-9 font-mono text-xs outline-none"
                         style={{
@@ -1867,12 +2234,24 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                         )}
                       </button>
                     </div>
-                    <p
-                      className="mt-1 text-[10px]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      Stored only in your browser&apos;s localStorage. Sent directly to generativelanguage.googleapis.com.
-                    </p>
+                    {hasServerGeminiKey ? (
+                      <p
+                        className="mt-1 text-[10px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {hasManualGeminiKey
+                          ? 'Manual browser key is active and overrides .env.local. Clear this field to switch back to the server-side .env.local proxy.'
+                          : 'Optional override only — leave blank to keep using your server-side .env.local key.'}
+                      </p>
+                    ) : (
+                      <p
+                        className="mt-1 text-[10px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Tip: Put <code className="font-mono">GEMINI_API_KEY=...</code> in{' '}
+                        <code className="font-mono">.env.local</code> so your key never lives in localStorage.
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1943,11 +2322,13 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 </div>
               </section>
 
-              {/* Stage 3 — Local Mistral Humanizer */}
+              {/* Stage 3 — Local Mistral Light Polish (Optional) */}
               <section
-                className="rounded-xl border p-3.5"
+                className="rounded-xl border p-3.5 transition-colors"
                 style={{
-                  borderColor: 'var(--border-subtle)',
+                  borderColor: stage3Enabled
+                    ? 'var(--border-default)'
+                    : 'var(--border-subtle)',
                   backgroundColor: 'var(--bg-surface-subtle)',
                 }}
               >
@@ -1957,27 +2338,78 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                       className="text-xs font-semibold"
                       style={{ color: 'var(--text-primary)' }}
                     >
-                      Stage 3 — Local Mistral Humanizer
+                      Stage 3 — Local Mistral Light Polish (Optional)
                     </h3>
                     <p
                       className="text-[11px]"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      Rewrites answers in your natural voice &amp; designs A4 layout
+                      Fast personal-voice tweak — preserves layout, math &amp; box limits
                     </p>
                   </div>
                   <span
-                    className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]"
                     style={{
-                      backgroundColor: 'var(--success-soft)',
-                      color: 'var(--success)',
+                      backgroundColor: stage3Enabled
+                        ? 'var(--success-soft)'
+                        : 'var(--bg-surface)',
+                      color: stage3Enabled
+                        ? 'var(--success)'
+                        : 'var(--text-muted)',
                     }}
                   >
-                    LOCAL
+                    {stage3Enabled ? 'LOCAL · ON' : 'OPTIONAL · OFF'}
                   </span>
                 </div>
 
-                <div className="space-y-2.5">
+                {/* Mirrored Enable Stage 3 Toggle */}
+                <div
+                  className="mb-2.5 flex items-start justify-between gap-3 rounded-lg border px-2.5 py-2"
+                  style={{
+                    borderColor: stage3Enabled
+                      ? 'var(--accent)'
+                      : 'var(--border-subtle)',
+                    backgroundColor: stage3Enabled
+                      ? 'var(--accent-soft)'
+                      : 'var(--bg-surface)',
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <span
+                      className="block text-xs font-medium"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      Enable Stage 3 Local Mistral Polish
+                    </span>
+                    <span
+                      className="mt-0.5 block text-[10px] leading-snug"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Off = instant 2-stage mode (saves RAM on M1 16GB). On = fast local Mistral voice tweak after Gemini.
+                    </span>
+                  </div>
+                  <div className="pt-0.5">
+                    <ToggleSwitch
+                      checked={stage3Enabled}
+                      onChange={handleToggleStage3}
+                      ariaLabel="Enable Stage 3 Local Mistral Polish"
+                    />
+                  </div>
+                </div>
+
+                {!stage3Enabled ? (
+                  <p
+                    className="rounded-lg border border-dashed px-2.5 py-2 text-[11px] opacity-75"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    Stage 3 is disabled — local Mistral endpoint fields are hidden in 2-stage fast mode.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
                   <label
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
                     style={{
@@ -2090,7 +2522,7 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                       className="mb-1 block text-[11px] font-medium"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      Humanizer Model Name
+                      Light Polish Model Name
                     </label>
                     <input
                       id="stage3-model"
@@ -2209,7 +2641,8 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                       </div>
                     </div>
                   )}
-                </div>
+                  </div>
+                )}
               </section>
 
               {/* Apple Silicon M1 16GB Optimization Card */}
@@ -2333,12 +2766,20 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 {isRunning ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Running 3-Stage Pipeline...</span>
+                    <span>
+                      {stage3Enabled
+                        ? 'Running 3-Stage Pipeline...'
+                        : 'Running 2-Stage Pipeline...'}
+                    </span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>Run 3-Stage Pipeline</span>
+                    <span>
+                      {stage3Enabled
+                        ? 'Run 3-Stage Pipeline'
+                        : 'Run 2-Stage Pipeline'}
+                    </span>
                   </>
                 )}
               </button>
@@ -2355,8 +2796,20 @@ export const AiPipelineDrawer: React.FC<AiPipelineDrawerProps> = ({
                 }}
               >
                 <Wand2 className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                <span>Try Demo Run (No API Key / Local Server Needed)</span>
+                <span>
+                  {outputMode === 'auto'
+                    ? 'Try Demo Run (Hybrid Page 1 Worksheet + Page 2 External)'
+                    : 'Try Demo Run (No API Key / Local Server Needed)'}
+                </span>
               </button>
+              {outputMode === 'auto' && (
+                <p
+                  className="text-center text-[10px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  1-click hybrid preview — Page 1 Worksheet blanks + Page 2 External sheet (no API key needed)
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2">

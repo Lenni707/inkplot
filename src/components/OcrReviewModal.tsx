@@ -4,14 +4,23 @@ import {
   Box,
   Eye,
   EyeOff,
+  FileScan,
   FileText,
   Plus,
   ShieldCheck,
+  Sigma,
   SlidersHorizontal,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
-import { A4_HEIGHT_MM, A4_WIDTH_MM, type OcrItem, type OcrResult } from '../engine/types';
+import {
+  A4_HEIGHT_MM,
+  A4_WIDTH_MM,
+  type OcrItem,
+  type OcrResult,
+  type TargetSheet,
+} from '../engine/types';
 
 export interface OcrReviewModalProps {
   isOpen: boolean;
@@ -49,6 +58,13 @@ function nextItemId(items: OcrItem[]): string {
   return String(maxNum + 1);
 }
 
+function resolveTargetSheet(item: OcrItem): TargetSheet {
+  if (item.targetSheet === 'worksheet' || item.targetSheet === 'external') {
+    return item.targetSheet;
+  }
+  return item.box_2d ? 'worksheet' : 'external';
+}
+
 export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   isOpen,
   ocrResult,
@@ -70,6 +86,9 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
         id: item.id,
         question: item.question,
         box_2d: item.box_2d ? ([...item.box_2d] as BoxTuple) : null,
+        kind: item.kind === 'math' ? 'math' : 'text',
+        targetSheet: resolveTargetSheet(item),
+        placementReason: item.placementReason?.trim() || undefined,
       })),
     );
     setEditingBoxKey(null);
@@ -78,7 +97,13 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
 
   const validItems = items.filter((item) => item.question.trim().length > 0);
   const canApprove = validItems.length > 0;
-  const boxedCount = items.filter((item) => item.box_2d !== null).length;
+  const worksheetCount = validItems.filter(
+    (item) => resolveTargetSheet(item) === 'worksheet',
+  ).length;
+  const externalCount = validItems.filter(
+    (item) => resolveTargetSheet(item) === 'external',
+  ).length;
+  const mathCount = validItems.filter((item) => item.kind === 'math').length;
 
   const handleApprove = useCallback(() => {
     const nonEmpty = items.filter((item) => item.question.trim().length > 0);
@@ -101,6 +126,9 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
         id: item.id.trim() || String(idx + 1),
         question: item.question.trim(),
         box_2d: normalizedBox,
+        kind: item.kind === 'math' ? 'math' : 'text',
+        targetSheet: resolveTargetSheet(item),
+        placementReason: item.placementReason?.trim() || undefined,
       };
     });
 
@@ -164,6 +192,9 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
         id: nextItemId(prev),
         question: '',
         box_2d: null,
+        kind: 'text',
+        targetSheet: 'external',
+        placementReason: 'added manually',
       },
     ]);
   };
@@ -300,36 +331,70 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                   const height = `${Math.max(1.5, ((ymax - ymin) / 1000) * 100)}%`;
                   const width = `${Math.max(2, ((xmax - xmin) / 1000) * 100)}%`;
                   const isHighlighted = hoveredIndex === idx || editingBoxKey === idx;
+                  const isExternal = resolveTargetSheet(item) === 'external';
                   return (
                     <div
                       key={`${item.id}-${idx}`}
-                      className="pointer-events-none absolute rounded-[2px] border transition-all"
+                      className={`pointer-events-none absolute rounded-[2px] border transition-all ${isExternal ? 'border-dashed' : ''}`}
                       style={{
                         top,
                         left,
                         width,
                         height,
-                        borderColor: isHighlighted ? 'var(--accent)' : 'rgba(37, 87, 214, 0.7)',
-                        backgroundColor: isHighlighted
-                          ? 'rgba(37, 87, 214, 0.22)'
-                          : 'rgba(37, 87, 214, 0.1)',
+                        borderColor: isExternal
+                          ? isHighlighted
+                            ? 'var(--success)'
+                            : 'rgba(22, 163, 74, 0.7)'
+                          : isHighlighted
+                            ? 'var(--accent)'
+                            : 'rgba(37, 87, 214, 0.7)',
+                        backgroundColor: isExternal
+                          ? isHighlighted
+                            ? 'rgba(22, 163, 74, 0.2)'
+                            : 'rgba(22, 163, 74, 0.08)'
+                          : isHighlighted
+                            ? 'rgba(37, 87, 214, 0.22)'
+                            : 'rgba(37, 87, 214, 0.1)',
                       }}
                     >
                       <span
                         className="absolute -top-3.5 left-0 rounded px-1 font-mono text-[9px] font-semibold leading-tight"
                         style={{
-                          backgroundColor: 'var(--accent)',
+                          backgroundColor: isExternal
+                            ? 'var(--success)'
+                            : 'var(--accent)',
                           color: 'var(--accent-fg)',
                         }}
                       >
                         {item.id || idx + 1}
+                        {isExternal ? ' · Ext' : ' · WS'}
+                        {item.kind === 'math' ? ' · ∑' : ''}
                       </span>
                     </div>
                   );
                 })}
               </div>
-              <p className="mt-2 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                Hover any question to highlight its detected answer box on the A4 scan.
+              <div
+                className="mt-2 flex flex-wrap items-center gap-2 text-[10px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className="h-2 w-2 rounded-sm"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  />
+                  <span>WS ({worksheetCount})</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className="h-2 w-2 rounded-sm"
+                    style={{ backgroundColor: 'var(--success)' }}
+                  />
+                  <span>Ext ({externalCount})</span>
+                </span>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                Hover any question to highlight its box. Flip Worksheet ↔ External to override placement.
               </p>
             </div>
           )}
@@ -415,6 +480,9 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
               <div className="space-y-3">
                 {items.map((item, idx) => {
                   const isEditingBox = editingBoxKey === idx;
+                  const itemKind: 'text' | 'math' =
+                    item.kind === 'math' ? 'math' : 'text';
+                  const itemTarget: TargetSheet = resolveTargetSheet(item);
                   return (
                     <div
                       key={idx}
@@ -429,7 +497,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                         backgroundColor: 'var(--bg-surface-subtle)',
                       }}
                     >
-                      {/* Row Top: ID + Box Badge + Controls */}
+                      {/* Row Top: ID + Kind Toggle + Placement Toggle + Box Badge + Controls */}
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <div className="flex items-center gap-1">
@@ -452,6 +520,128 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                               }}
                             />
                           </div>
+
+                          {/* Text / Math Toggle Pill */}
+                          <div
+                            className="inline-flex items-center rounded-md border p-0.5"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              backgroundColor: 'var(--bg-surface)',
+                            }}
+                            role="group"
+                            aria-label={`Question ${item.id || idx + 1} type`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => updateItem(idx, { kind: 'text' })}
+                              aria-pressed={itemKind === 'text'}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+                              style={{
+                                backgroundColor:
+                                  itemKind === 'text'
+                                    ? 'var(--bg-surface-active)'
+                                    : 'transparent',
+                                color:
+                                  itemKind === 'text'
+                                    ? 'var(--text-primary)'
+                                    : 'var(--text-muted)',
+                              }}
+                              title="Standard text question"
+                            >
+                              <Type className="h-3 w-3 shrink-0" />
+                              <span>Text</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateItem(idx, { kind: 'math' })}
+                              aria-pressed={itemKind === 'math'}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+                              style={{
+                                backgroundColor:
+                                  itemKind === 'math'
+                                    ? 'var(--warning-soft)'
+                                    : 'transparent',
+                                color:
+                                  itemKind === 'math'
+                                    ? 'var(--warning)'
+                                    : 'var(--text-muted)',
+                              }}
+                              title="Math item — solved step-by-step by Gemini & protected in Stage 3"
+                            >
+                              <Sigma className="h-3 w-3 shrink-0" />
+                              <span>Math</span>
+                            </button>
+                          </div>
+
+                          {/* Worksheet / External Target Sheet Toggle Pill */}
+                          <div
+                            className="inline-flex items-center rounded-md border p-0.5"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              backgroundColor: 'var(--bg-surface)',
+                            }}
+                            role="group"
+                            aria-label={`Question ${item.id || idx + 1} target sheet`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateItem(idx, { targetSheet: 'worksheet' })
+                              }
+                              aria-pressed={itemTarget === 'worksheet'}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+                              style={{
+                                backgroundColor:
+                                  itemTarget === 'worksheet'
+                                    ? 'var(--accent-soft)'
+                                    : 'transparent',
+                                color:
+                                  itemTarget === 'worksheet'
+                                    ? 'var(--accent)'
+                                    : 'var(--text-muted)',
+                              }}
+                              title="Place handwritten answer inside the worksheet blank (Page 1)"
+                            >
+                              <FileScan className="h-3 w-3 shrink-0" />
+                              <span>Worksheet</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateItem(idx, { targetSheet: 'external' })
+                              }
+                              aria-pressed={itemTarget === 'external'}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+                              style={{
+                                backgroundColor:
+                                  itemTarget === 'external'
+                                    ? 'var(--success-soft)'
+                                    : 'transparent',
+                                color:
+                                  itemTarget === 'external'
+                                    ? 'var(--success)'
+                                    : 'var(--text-muted)',
+                              }}
+                              title="Write answer on synced external Liniert/Kariert sheet"
+                            >
+                              <FileText className="h-3 w-3 shrink-0" />
+                              <span>External</span>
+                            </button>
+                          </div>
+
+                          {item.placementReason && (
+                            <span
+                              className="inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-muted)',
+                              }}
+                              title="Stage 1 placement reason"
+                            >
+                              {item.placementReason}
+                            </span>
+                          )}
 
                           {/* box_2d Badge */}
                           {item.box_2d ? (
@@ -617,18 +807,36 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
             backgroundColor: 'var(--bg-surface-subtle)',
           }}
         >
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {canApprove ? (
+          <div className="space-y-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <div>
+              {canApprove ? (
+                <span>
+                  <strong style={{ color: 'var(--accent)' }}>{worksheetCount}</strong>{' '}
+                  Worksheet ·{' '}
+                  <strong style={{ color: 'var(--success)' }}>{externalCount}</strong>{' '}
+                  External ·{' '}
+                  <strong
+                    style={{
+                      color: mathCount > 0 ? 'var(--warning)' : 'var(--text-primary)',
+                    }}
+                  >
+                    {mathCount}
+                  </strong>{' '}
+                  Math
+                </span>
+              ) : (
+                <span style={{ color: 'var(--danger)' }}>
+                  Add at least one non-empty question to continue.
+                </span>
+              )}
+            </div>
+            <p className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <Sigma className="h-3 w-3 shrink-0" style={{ color: 'var(--warning)' }} />
               <span>
-                <strong style={{ color: 'var(--text-primary)' }}>{validItems.length}</strong>{' '}
-                {validItems.length === 1 ? 'question' : 'questions'} ready ·{' '}
-                <span className="font-mono">{boxedCount}</span> with A4 coordinates
+                <strong style={{ color: 'var(--text-secondary)' }}>Math</strong> items are solved
+                step-by-step by Gemini and protected from wording changes in Stage 3.
               </span>
-            ) : (
-              <span style={{ color: 'var(--danger)' }}>
-                Add at least one non-empty question to continue.
-              </span>
-            )}
+            </p>
           </div>
 
           <div className="flex items-center gap-2">

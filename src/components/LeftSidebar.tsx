@@ -26,6 +26,9 @@ export interface LeftSidebarProps {
   open: boolean;
   project: SheetProject;
   currentPageIndex: number;
+  activePage?: number;
+  pageCount?: number;
+  activePaperMode?: PaperMode;
   profiles: HandwritingProfile[];
   activeProfile: HandwritingProfile | null;
   selectedBlockId: string | null;
@@ -159,6 +162,9 @@ export function LeftSidebar({
   open,
   project,
   currentPageIndex,
+  activePage,
+  pageCount,
+  activePaperMode,
   profiles,
   activeProfile,
   selectedBlockId,
@@ -187,11 +193,20 @@ export function LeftSidebar({
     ? Object.values(activeProfile.ligatures).filter((list) => list.length > 0).length
     : 0;
 
-  const pageBlocks = project.blocks.filter((b) => b.pageIndex === currentPageIndex);
+  const resolvedPageIndex = activePage ?? currentPageIndex;
+  const resolvedPageCount = pageCount ?? project.pageCount;
+  const effectivePaperMode: PaperMode =
+    activePaperMode ??
+    project.pagePaperModes?.[resolvedPageIndex] ??
+    project.paperMode;
+
+  const pageBlocks = project.blocks.filter(
+    (b) => b.pageIndex === resolvedPageIndex
+  );
   const snapHint =
-    project.paperMode === 'kariert'
+    effectivePaperMode === 'kariert'
       ? '5mm'
-      : project.paperMode === 'liniert'
+      : effectivePaperMode === 'liniert'
         ? '9mm'
         : 'grid';
 
@@ -201,15 +216,22 @@ export function LeftSidebar({
         {/* Section 1: Paper Mode */}
         <section>
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-              Paper Mode
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                Paper Mode
+              </h2>
+              {resolvedPageCount > 1 && (
+                <span className="rounded bg-[var(--bg-surface-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                  Page {resolvedPageIndex + 1}
+                </span>
+              )}
+            </div>
             <span className="font-mono text-[10px] text-[var(--text-muted)]">A4</span>
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
             {PAPER_MODES.map((item) => {
-              const active = project.paperMode === item.id;
+              const active = effectivePaperMode === item.id;
               return (
                 <button
                   key={item.id}
@@ -295,7 +317,7 @@ export function LeftSidebar({
                 type="button"
                 onClick={onUploadScanClick}
                 className={`flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed px-2.5 py-2 text-xs font-medium transition-colors ${
-                  project.paperMode === 'scan'
+                  effectivePaperMode === 'scan'
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft)]'
                     : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                 }`}
@@ -385,7 +407,7 @@ export function LeftSidebar({
                 Blocks on Page
               </h2>
               <span className="rounded bg-[var(--bg-surface-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                P{currentPageIndex + 1}
+                P{resolvedPageIndex + 1}
               </span>
             </div>
             <button
@@ -402,7 +424,7 @@ export function LeftSidebar({
           {pageBlocks.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 text-center">
               <p className="text-[11px] text-[var(--text-muted)]">
-                No text blocks on Page {currentPageIndex + 1}.
+                No text blocks on Page {resolvedPageIndex + 1}.
               </p>
               <button
                 type="button"

@@ -6,6 +6,7 @@ import {
   PAPER_GRID,
   type AiPipelineSettings,
   type AiStageStatus,
+  type ExternalPaperMode,
   type HandwritingProfile,
   type HumanizerSettings,
   type PaperMode,
@@ -279,6 +280,9 @@ export function App() {
     return projects.find((p) => p.id === activeProjectId) ?? projects[0];
   }, [projects, activeProjectId]);
 
+  const activePagePaperMode: PaperMode =
+    activeProject.pagePaperModes?.[activePage] ?? activeProject.paperMode;
+
   const resolvedDark = theme === 'dark' || (theme === 'system' && systemDark);
 
   // Keep active IDs synchronized if fallback kicked in
@@ -525,6 +529,7 @@ export function App() {
         ...source,
         id: generateId('proj'),
         name: `${source.name} (Copy)`,
+        pagePaperModes: source.pagePaperModes ? { ...source.pagePaperModes } : undefined,
         blocks: source.blocks.map((b) => ({ ...b, id: generateId('blk') })),
         humanizer: { ...source.humanizer },
         updatedAt: Date.now(),
@@ -663,8 +668,10 @@ export function App() {
   const handleAddBlockAt = useCallback(
     (xMm: number, yMm: number, pageIndex: number): string => {
       const id = generateId('blk');
+      const targetPageMode =
+        activeProject.pagePaperModes?.[pageIndex] ?? activeProject.paperMode;
       const lineHeightMm =
-        activeProject.paperMode === 'kariert'
+        targetPageMode === 'kariert'
           ? PAPER_GRID.kariertSpacingMm * 2
           : PAPER_GRID.liniertSpacingMm;
       const fontSizeMm = 6.0;
@@ -691,13 +698,13 @@ export function App() {
       setSelectedBlockId(id);
       return id;
     },
-    [activeProject.paperMode, updateActiveProject]
+    [activeProject.pagePaperModes, activeProject.paperMode, updateActiveProject]
   );
 
   const handleQuickAddBlock = useCallback(() => {
     const pageBlocks = activeProject.blocks.filter((b) => b.pageIndex === activePage);
     const lh =
-      activeProject.paperMode === 'kariert'
+      activePagePaperMode === 'kariert'
         ? PAPER_GRID.kariertSpacingMm * 2
         : PAPER_GRID.liniertSpacingMm;
     const baseLineY =
@@ -707,7 +714,7 @@ export function App() {
       yForBaseline(baseLineY, 6.0),
       activePage
     );
-  }, [activeProject.blocks, activeProject.paperMode, activePage, handleAddBlockAt]);
+  }, [activeProject.blocks, activePagePaperMode, activePage, handleAddBlockAt]);
 
   const handleUpdateBlock = useCallback(
     (id: string, patch: Partial<TextBlock>) => {
@@ -750,10 +757,25 @@ export function App() {
 
   const handleAddPage = useCallback(() => {
     const nextIndex = activeProject.pageCount;
-    updateActiveProject((proj) => ({
-      ...proj,
-      pageCount: proj.pageCount + 1,
-    }));
+    updateActiveProject((proj) => {
+      const page0Mode = proj.pagePaperModes?.[0] ?? proj.paperMode;
+      if (page0Mode === 'scan') {
+        const extMode: ExternalPaperMode = proj.externalPaperMode ?? 'liniert';
+        return {
+          ...proj,
+          pageCount: proj.pageCount + 1,
+          pagePaperModes: {
+            ...(proj.pagePaperModes ?? {}),
+            0: 'scan',
+            [nextIndex]: extMode,
+          },
+        };
+      }
+      return {
+        ...proj,
+        pageCount: proj.pageCount + 1,
+      };
+    });
     setActivePage(nextIndex);
     setSelectedBlockId(null);
   }, [activeProject.pageCount, updateActiveProject]);
@@ -761,19 +783,73 @@ export function App() {
   const handleDeletePage = useCallback(
     (pageIndex: number) => {
       if (activeProject.pageCount <= 1) return;
-      updateActiveProject((proj) => ({
-        ...proj,
-        pageCount: Math.max(1, proj.pageCount - 1),
-        blocks: proj.blocks
-          .filter((b) => b.pageIndex !== pageIndex)
-          .map((b) =>
-            b.pageIndex > pageIndex ? { ...b, pageIndex: b.pageIndex - 1 } : b
-          ),
-      }));
+      updateActiveProject((proj) => {
+        const nextPageCount = Math.max(1, proj.pageCount - 1);
+        let nextPagePaperModes = proj.pagePaperModes;
+        if (proj.pagePaperModes) {
+          const reindexed: Record<number, PaperMode> = {};
+          for (let i = 0; i < proj.pageCount; i++) {
+            if (i === pageIndex) continue;
+            const targetIdx = i > pageIndex ? i - 1 : i;
+            const m = proj.pagePaperModes[i];
+            if (m !== undefined && targetIdx < nextPageCount) {
+              reindexed[targetIdx] = m;
+            }
+          }
+          nextPagePaperModes =
+            Object.keys(reindexed).length > 0 ? reindexed : undefined;
+        }
+        return {
+          ...proj,
+          paperMode: nextPagePaperModes?.[0] ?? proj.paperMode,
+          pagePaperModes: nextPagePaperModes,
+          pageCount: nextPageCount,
+          blocks: proj.blocks
+            .filter((b) => b.pageIndex !== pageIndex)
+            .map((b) =>
+              b.pageIndex > pageIndex ? { ...b, pageIndex: b.pageIndex - 1 } : b
+            ),
+        };
+      });
       setActivePage((prev) => Math.max(0, Math.min(prev, activeProject.pageCount - 2)));
       setSelectedBlockId(null);
     },
     [activeProject.pageCount, updateActiveProject]
+  );
+
+  const handlePaperModeChange = useCallback(
+    (nextMode: PaperMode) => {
+      updateActiveProject((proj) => {
+        const hasPageModes = Boolean(
+          proj.pagePaperModes && Object.keys(proj.pagePaperModes).length > 0
+        );
+        if (hasPageModes || activePage > 0) {
+          return {
+            ...proj,
+            paperMode: activePage === 0 ? nextMode : proj.paperMode,
+            pagePaperModes: {
+              ...(proj.pagePaperModes ?? {}),
+              [activePage]: nextMode,
+            },
+          };
+        }
+        return {
+          ...proj,
+          paperMode: nextMode,
+        };
+      });
+    },
+    [activePage, updateActiveProject]
+  );
+
+  const handleChangeExternalPaperMode = useCallback(
+    (nextExternalMode: ExternalPaperMode) => {
+      updateActiveProject((proj) => ({
+        ...proj,
+        externalPaperMode: nextExternalMode,
+      }));
+    },
+    [updateActiveProject]
   );
 
   // -------------------------------------------------------------------------
@@ -806,11 +882,14 @@ export function App() {
   const handleExportSvg = useCallback(
     (includePaperGuides = false) => {
       const svg = exportPageToSvg(strokes, {
-        paperMode: activeProject.paperMode,
+        paperMode: activePagePaperMode,
         showMargins: activeProject.showMargins,
         penPreset: activeProject.penPreset,
         includePaperGuides,
-        scanImageDataUrl: activeProject.scanImageDataUrl,
+        scanImageDataUrl:
+          activePagePaperMode === 'scan'
+            ? activeProject.scanImageDataUrl
+            : undefined,
         pageIndex: activePage,
         title: `${activeProject.name} — Page ${activePage + 1}`,
       });
@@ -821,7 +900,7 @@ export function App() {
         'success'
       );
     },
-    [strokes, activeProject, activePage, pushToast]
+    [strokes, activeProject, activePage, activePagePaperMode, pushToast]
   );
 
   // -------------------------------------------------------------------------
@@ -869,25 +948,47 @@ export function App() {
         rawScanCacheRef.current[activeProject.id] = { src: existingRaw, corners };
       }
       void saveScanAsset(activeProject.id, flattenedDataUrl);
-      updateActiveProject((proj) => ({
-        ...proj,
-        paperMode: 'scan',
-        scanImageDataUrl: flattenedDataUrl,
-      }));
+      updateActiveProject((proj) => {
+        const hasPageModes = Boolean(
+          proj.pagePaperModes && Object.keys(proj.pagePaperModes).length > 0
+        );
+        return {
+          ...proj,
+          paperMode: activePage === 0 ? 'scan' : proj.paperMode,
+          pagePaperModes:
+            hasPageModes || activePage > 0
+              ? { ...(proj.pagePaperModes ?? {}), [activePage]: 'scan' }
+              : proj.pagePaperModes,
+          scanImageDataUrl: flattenedDataUrl,
+        };
+      });
       setCropModalOpen(false);
       pushToast('Worksheet flattened to A4 (210×297mm)', 'success');
     },
-    [activeProject.id, cropImageSrc, updateActiveProject, pushToast]
+    [activeProject.id, activePage, cropImageSrc, updateActiveProject, pushToast]
   );
 
   const handleClearScan = useCallback(() => {
     delete rawScanCacheRef.current[activeProject.id];
     void deleteScanAsset(activeProject.id);
-    updateActiveProject((proj) => ({
-      ...proj,
-      scanImageDataUrl: undefined,
-      paperMode: proj.paperMode === 'scan' ? 'liniert' : proj.paperMode,
-    }));
+    updateActiveProject((proj) => {
+      const fallbackMode: PaperMode = proj.externalPaperMode ?? 'liniert';
+      let nextPagePaperModes = proj.pagePaperModes;
+      if (proj.pagePaperModes) {
+        nextPagePaperModes = Object.fromEntries(
+          Object.entries(proj.pagePaperModes).map(([k, v]) => [
+            Number(k),
+            v === 'scan' ? fallbackMode : v,
+          ])
+        );
+      }
+      return {
+        ...proj,
+        scanImageDataUrl: undefined,
+        paperMode: proj.paperMode === 'scan' ? fallbackMode : proj.paperMode,
+        pagePaperModes: nextPagePaperModes,
+      };
+    });
     pushToast('Removed scanned worksheet', 'info');
   }, [activeProject.id, updateActiveProject, pushToast]);
 
@@ -898,19 +999,35 @@ export function App() {
     (result: AiPipelineApplyResult) => {
       const nextPageCount = Math.max(1, result.pageCount);
       updateActiveProject((proj) => {
-        let nextPaperMode: PaperMode = proj.paperMode;
-        if (result.mode === 'standalone' && proj.paperMode === 'scan') {
-          nextPaperMode = 'liniert';
-        } else if (result.mode === 'gap-fill' && proj.scanImageDataUrl) {
-          nextPaperMode = 'scan';
+        let nextPaperMode: PaperMode =
+          result.pagePaperModes?.[0] ?? proj.paperMode;
+        if (result.pagePaperModes?.[0] === undefined) {
+          if (result.mode === 'standalone' && proj.paperMode === 'scan') {
+            nextPaperMode =
+              result.externalPaperMode ?? proj.externalPaperMode ?? 'liniert';
+          } else if (result.mode === 'gap-fill' && proj.scanImageDataUrl) {
+            nextPaperMode = 'scan';
+          }
         }
         return {
           ...proj,
           paperMode: nextPaperMode,
+          pagePaperModes: result.pagePaperModes,
+          externalPaperMode: result.externalPaperMode ?? proj.externalPaperMode,
           pageCount: nextPageCount,
           blocks: result.blocks,
         };
       });
+
+      const baseFallbackMode: PaperMode =
+        result.pagePaperModes?.[0] ?? activeProject.paperMode;
+      const resolvedPageModes = Array.from(
+        { length: nextPageCount },
+        (_, idx) => result.pagePaperModes?.[idx] ?? baseFallbackMode
+      );
+      const isHybrid =
+        resolvedPageModes.some((m) => m === 'scan') &&
+        resolvedPageModes.some((m) => m !== 'scan');
 
       setActivePage(0);
       setSelectedBlockId(result.blocks[0]?.id ?? null);
@@ -919,11 +1036,11 @@ export function App() {
       }
       setAiDrawerOpen(false);
       pushToast(
-        `${result.isDemo ? 'Demo: ' : ''}Generated ${result.blocks.length} blocks across ${nextPageCount} ${nextPageCount === 1 ? 'page' : 'pages'}`,
+        `${result.isDemo ? 'Demo: ' : ''}Applied ${result.blocks.length} ${result.blocks.length === 1 ? 'block' : 'blocks'} across ${nextPageCount} ${nextPageCount === 1 ? 'page' : 'pages'}${isHybrid ? ' (Worksheet + External)' : ''}`,
         'success'
       );
     },
-    [mode, updateActiveProject, pushToast]
+    [activeProject.paperMode, mode, updateActiveProject, pushToast]
   );
 
   // -------------------------------------------------------------------------
@@ -1025,12 +1142,13 @@ export function App() {
               open={leftSidebarOpen}
               project={activeProject}
               currentPageIndex={activePage}
+              activePage={activePage}
+              pageCount={activeProject.pageCount}
+              activePaperMode={activePagePaperMode}
               profiles={profiles}
               activeProfile={activeProfile}
               selectedBlockId={selectedBlockId}
-              onPaperModeChange={(paperMode) =>
-                updateActiveProject((p) => ({ ...p, paperMode }))
-              }
+              onPaperModeChange={handlePaperModeChange}
               onToggleMargins={(showMargins) =>
                 updateActiveProject((p) => ({ ...p, showMargins }))
               }
@@ -1062,6 +1180,7 @@ export function App() {
             <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
               <A4Canvas
                 paperMode={activeProject.paperMode}
+                pagePaperModes={activeProject.pagePaperModes}
                 showMargins={activeProject.showMargins}
                 snapToLine={activeProject.snapToLine}
                 penPreset={activeProject.penPreset}
@@ -1164,7 +1283,9 @@ export function App() {
         onClose={() => setAiDrawerOpen(false)}
         settings={aiSettings}
         onUpdateSettings={setAiSettings}
-        paperMode={activeProject.paperMode}
+        paperMode={activePagePaperMode}
+        externalPaperMode={activeProject.externalPaperMode ?? 'liniert'}
+        onChangeExternalPaperMode={handleChangeExternalPaperMode}
         scanImageDataUrl={activeProject.scanImageDataUrl}
         onOpenScanner={handleTriggerScanUpload}
         onApplyResult={handleApplyAiResult}
